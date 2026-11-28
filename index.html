@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Xodimlar Tabeli</title>
+<title>Tabel - 3 korxona</title>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#3B2417">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -99,6 +99,10 @@
   .settings-panel { background: white; border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
   .settings-panel h3 { font-family: 'Fraunces', serif; font-size: 15px; margin: 0 0 10px; }
   .settings-panel .field { margin-bottom: 8px; }
+  .company-bar { display: flex; gap: 6px; margin-bottom: 12px; }
+  .cbtn { flex: 1; padding: 10px 6px; border-radius: 12px; border: 2px solid var(--line); background: white; color: var(--cocoa); font-weight: 700; font-size: 12.5px; font-family: 'Inter', sans-serif; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cbtn.active { background: var(--raspberry); border-color: var(--raspberry); color: white; }
+  .hint { font-size: 11px; color: var(--cocoa-light); margin: 4px 0 10px; }
 </style>
 </head>
 <body>
@@ -115,11 +119,12 @@
 <div class="wrap" id="mainWrap">
   <header>
     <div>
-      <div class="eyebrow">Xodimlar nazorati</div>
+      <div class="eyebrow" id="eyebrow">Xodimlar nazorati</div>
       <h1>Xodimlar Tabeli</h1>
     </div>
-    <div class="sig" id="settingsBtn" title="PIN sozlamalari"></div>
+    <div class="sig" id="settingsBtn" title="Sozlamalar"></div>
   </header>
+  <div class="company-bar" id="companyBar"></div>
   <div class="tabs">
     <div class="tab active" data-tab="employees">Xodimlar</div>
     <div class="tab" data-tab="attendance">Davomat</div>
@@ -157,6 +162,15 @@ function ensureFirebase() {
 const FULL_DAY_HOURS = 10;
 const PIN_KEY = 'xodimlar-tabeli-pin';
 let state = { employees: {}, attendance: {}, advances: {} };
+const COMPANIES = ['c1','c2','c3'];
+const CO_KEY = 'tabel-company';
+let curCompany = 'c1';
+try { const sv = localStorage.getItem(CO_KEY); if (COMPANIES.includes(sv)) curCompany = sv; } catch(e) {}
+let metas = { c1:{}, c2:{}, c3:{} };
+let legacyExists = false;
+let listeners = [];
+function P(path) { return `companies/${curCompany}/${path}`; }
+function coName(id) { return (metas[id] && metas[id].name) || ('Korxona ' + (COMPANIES.indexOf(id)+1)); }
 let activeTab = 'employees';
 let selectedEmp = null;
 let showSettings = false;
@@ -235,14 +249,57 @@ function connectFirebase() {
     note.style.color = '#B14C3B';
     return;
   }
-  db.ref('employees').on('value', (snap) => {
+  COMPANIES.forEach(id => db.ref(`companies/${id}/meta`).on('value', s => { metas[id] = s.val() || {}; renderCompanyBar(); if (showSettings) renderSettings(); }));
+  db.ref('employees').once('value').then(s => { legacyExists = !!s.val(); if (showSettings) renderSettings(); }).catch(()=>{});
+  attachCompany();
+}
+function attachCompany() {
+  const note = document.getElementById('saveNote');
+  listeners.forEach(r => r.off()); listeners = [];
+  state = { employees: {}, attendance: {}, advances: {} };
+  selectedEmp = null;
+  const rE = db.ref(P('employees')), rA = db.ref(P('attendance')), rV = db.ref(P('advances'));
+  rE.on('value', (snap) => {
     state.employees = snap.val() || {};
-    if (!selectedEmp) { const ids = Object.keys(state.employees); if (ids.length) selectedEmp = ids[0]; }
-    note.textContent = "Ulandi ✓ (real vaqt)";
+    if (!selectedEmp || !state.employees[selectedEmp]) { const ids = Object.keys(state.employees); selectedEmp = ids.length ? ids[0] : null; }
+    note.textContent = "Ulandi ✓ (real vaqt) — " + coName(curCompany);
+    note.style.color = '';
     render();
   });
-  db.ref('attendance').on('value', (snap) => { state.attendance = snap.val() || {}; render(); });
-  db.ref('advances').on('value', (snap) => { state.advances = snap.val() || {}; render(); });
+  rA.on('value', (snap) => { state.attendance = snap.val() || {}; render(); });
+  rV.on('value', (snap) => { state.advances = snap.val() || {}; render(); });
+  listeners.push(rE, rA, rV);
+  renderCompanyBar();
+  render();
+}
+function switchCompany(id) {
+  if (id === curCompany) return;
+  curCompany = id;
+  try { localStorage.setItem(CO_KEY, id); } catch(e) {}
+  showSettings = false;
+  attachCompany();
+}
+function renderCompanyBar() {
+  const bar = document.getElementById('companyBar');
+  if (!bar) return;
+  bar.innerHTML = COMPANIES.map(id => `<button class="cbtn ${id===curCompany?'active':''}" onclick="switchCompany('${id}')">${coName(id)}</button>`).join('');
+  const eb = document.getElementById('eyebrow'); if (eb) eb.textContent = coName(curCompany);
+}
+function updateMeta(field, value, isNumber) {
+  const v = isNumber ? (value === '' ? null : parseFloat(value)) : value.trim();
+  db.ref(`companies/${curCompany}/meta`).update({ [field]: v });
+}
+function migrateLegacy() {
+  if (!confirm("Eski ma'lumotlar (hozirgi xodimlar, davomat, avans) 1-korxonaga ko'chiriladi. Eski nusxa o'chirilmaydi. Davom etasizmi?")) return;
+  Promise.all([db.ref('employees').once('value'), db.ref('attendance').once('value'), db.ref('advances').once('value'), db.ref('companies/c1/employees').once('value')]).then(([e,a,v,c]) => {
+    if (c.val()) { alert("1-korxonada allaqachon xodimlar bor. Ko'chirish bekor qilindi."); return; }
+    const up = {};
+    up['companies/c1/employees'] = e.val() || null;
+    up['companies/c1/attendance'] = a.val() || null;
+    up['companies/c1/advances'] = v.val() || null;
+    up['companies/c1/meta/migrated'] = true;
+    return db.ref().update(up).then(() => alert("Tayyor! Eski ma'lumotlar 1-korxonaga ko'chirildi."));
+  }).catch(err => alert("Xatolik: " + err.message));
 }
 
 function switchTab(tab) {
@@ -258,21 +315,21 @@ function changeMonth(delta) {
 }
 
 function addEmployee() {
-  const ref = db.ref('employees').push();
+  const ref = db.ref(P('employees')).push();
   ref.set({ name: "", salary: 0, normDays: 26, phone: "" });
   selectedEmp = ref.key;
 }
 function delEmployee(id) {
   if (!confirm("Bu xodimni va uning barcha ma'lumotlarini o'chirishni tasdiqlaysizmi?")) return;
-  db.ref('employees/' + id).remove();
-  db.ref('attendance/' + id).remove();
+  db.ref(P('employees/' + id)).remove();
+  db.ref(P('attendance/' + id)).remove();
   const advToDel = Object.keys(state.advances).filter(k => state.advances[k].empId === id);
-  advToDel.forEach(k => db.ref('advances/' + k).remove());
+  advToDel.forEach(k => db.ref(P('advances/' + k)).remove());
   if (selectedEmp === id) { const ids = Object.keys(state.employees).filter(i=>i!==id); selectedEmp = ids.length ? ids[0] : null; }
 }
 function updateEmp(id, field, value, isNumber) {
   const v = isNumber ? (parseFloat(value) || 0) : value;
-  db.ref('employees/' + id).update({ [field]: v });
+  db.ref(P('employees/' + id)).update({ [field]: v });
 }
 
 function cycleStatus(empId, key) {
@@ -280,7 +337,7 @@ function cycleStatus(empId, key) {
   const order = [null, 'keldi', 'kelmadi', 'dam'];
   const idx = order.indexOf(cur ? cur.s : null);
   const nextS = order[(idx + 1) % order.length];
-  const ref = db.ref(`attendance/${empId}/${key}`);
+  const ref = db.ref(P(`attendance/${empId}/${key}`));
   if (nextS === null) { ref.remove(); return; }
   const hours = nextS === 'keldi' ? FULL_DAY_HOURS : 0;
   ref.set({ s: nextS, h: hours });
@@ -289,7 +346,7 @@ function updateHours(empId, key, value) {
   let h = parseFloat(value);
   if (isNaN(h) || h < 0) h = 0;
   if (h > 24) h = 24;
-  db.ref(`attendance/${empId}/${key}`).set({ s: 'keldi', h: h });
+  db.ref(P(`attendance/${empId}/${key}`)).set({ s: 'keldi', h: h });
 }
 
 function addAdvance() {
@@ -300,9 +357,9 @@ function addAdvance() {
   const amount = parseFloat(amtInput.value) || 0;
   const note = noteInput.value || '';
   if (!selectedEmp || amount <= 0) return;
-  db.ref('advances').push({ empId: selectedEmp, date, amount, note });
+  db.ref(P('advances')).push({ empId: selectedEmp, date, amount, note });
 }
-function delAdvance(id) { db.ref('advances/' + id).remove(); }
+function delAdvance(id) { db.ref(P('advances/' + id)).remove(); }
 
 function empMonthStats(empId, y, m) {
   const dim = daysInMonth(y, m);
@@ -330,7 +387,7 @@ function empMonthStats(empId, y, m) {
 }
 
 function reportText(emp, st) {
-  return `Salom, ${emp.name}!\n${MONTH_NAMES[curMonth-1]} ${curYear} oyi uchun tabelingiz:\n` +
+  return `Salom, ${emp.name}!\n${coName(curCompany)}\n${MONTH_NAMES[curMonth-1]} ${curYear} oyi uchun tabelingiz:\n` +
     `Ishlagan kunlar: ${st.keldiDays} (jami ${fmt(st.totalHours)} soat, ${st.stavkaCount.toFixed(2)} stavka)\n` +
     `Oylik maosh: ${fmt(st.salary)} so'm\nOlingan avans: ${fmt(st.advJami)} so'm\n` +
     `Oxirgi qoldiq (to'lov): ${fmt(st.qoldiq)} so'm`;
@@ -386,7 +443,7 @@ function exportExcel() {
     repData.push([e.name, st.keldiDays, st.totalHours, Number(st.stavkaCount.toFixed(2)), st.salary, Math.round(st.kunlikStavka), Math.round(st.ishlaganSumma), st.advJami, Math.round(st.qoldiq)]);
   });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(repData), "Hisobot");
-  XLSX.writeFile(wb, `Tabel_${MONTH_NAMES[curMonth-1]}_${curYear}.xlsx`);
+  XLSX.writeFile(wb, `Tabel_${coName(curCompany).replace(/[^\w\u0400-\u04FF]+/g,"_")}_${MONTH_NAMES[curMonth-1]}_${curYear}.xlsx`);
 }
 
 function render() { renderMonthBar(); renderSummary(); renderSettings(); renderContent(); renderAddBtn(); }
@@ -399,7 +456,16 @@ function renderMonthBar() {
 function renderSettings() {
   const holder = document.getElementById('settingsHolder');
   if (!showSettings) { holder.innerHTML = ''; return; }
-  holder.innerHTML = `<div class="settings-panel"><h3>🔒 Xavfsizlik</h3><button class="add-btn" style="margin-top:0;" onclick="changePin()">PIN kodni o'zgartirish</button></div>`;
+  const m = metas[curCompany] || {};
+  const showMig = legacyExists && !(metas.c1 && metas.c1.migrated);
+  holder.innerHTML = `<div class="settings-panel"><h3>🏭 ${coName(curCompany)} sozlamalari</h3>
+    <div class="field"><label>Korxona nomi</label><input type="text" value="${(m.name||'').replace(/"/g,'&quot;')}" placeholder="Masalan: Shirinlik sexi" onchange="updateMeta('name',this.value,false)"></div>
+    <div class="field"><label>Ish joyi kenglik (lat)</label><input type="number" step="any" value="${m.lat ?? ''}" placeholder="40.979" onchange="updateMeta('lat',this.value,true)"></div>
+    <div class="field"><label>Ish joyi uzunlik (lon)</label><input type="number" step="any" value="${m.lon ?? ''}" placeholder="71.705" onchange="updateMeta('lon',this.value,true)"></div>
+    <div class="field"><label>Ruxsat etilgan masofa (metr)</label><input type="number" value="${m.radius ?? ''}" placeholder="300" onchange="updateMeta('radius',this.value,true)"></div>
+    <div class="hint">Telegram bot shu korxona xodimlari uchun aynan shu joyni tekshiradi. Bo'sh qoldirsangiz, bot standart joyni ishlatadi.</div>
+    ${showMig ? `<button class="solid-btn" onclick="migrateLegacy()">📦 Eski ma'lumotlarni 1-korxonaga ko'chirish</button>` : ''}
+    <h3>🔒 Xavfsizlik</h3><button class="add-btn" style="margin-top:0;" onclick="changePin()">PIN kodni o'zgartirish</button></div>`;
 }
 function renderSummary() {
   const summary = document.getElementById('summary');
@@ -527,6 +593,7 @@ function renderAddBtn() {
 
 document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
 document.getElementById('settingsBtn').addEventListener('click', () => { showSettings = !showSettings; renderSettings(); });
+renderCompanyBar();
 initLock();
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
